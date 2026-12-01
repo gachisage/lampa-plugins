@@ -20,7 +20,9 @@
     'cinema.js',
     'next-episode.js',
     'skip-intro.js',
-    'trailers.js'
+    'trailers.js',
+    'torrent-plus.js',
+    'screensaver-plus.js'
   ];
 
   // Папка, откуда загружен этот файл: так работают и копии на других адресах
