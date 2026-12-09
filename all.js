@@ -25,7 +25,8 @@
     'screensaver-plus.js',
     'trakt-sync.js',
     'bwa-priority.js',
-    'fullscreen-key.js'
+    'fullscreen-key.js',
+    'smart-search.js'
   ];
 
   // Папка, откуда загружен этот файл: так работают и копии на других адресах
