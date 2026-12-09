@@ -22,7 +22,8 @@
     'skip-intro.js',
     'trailers.js',
     'torrent-plus.js',
-    'screensaver-plus.js'
+    'screensaver-plus.js',
+    'trakt-sync.js'
   ];
 
   // Папка, откуда загружен этот файл: так работают и копии на других адресах
