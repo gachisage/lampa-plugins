@@ -7,7 +7,9 @@
  * (это делает плеер Лампы по своему таймкоду).
  * В карточке сериала появляется кнопка «Продолжить S5E2» с тем же действием.
  * На главной обычный ряд «Продолжить просмотр» заменяется широким: кадр из серии,
- * номер и название серии, сколько осталось и полоска прогресса.
+ * номер и название серии, сколько осталось и полоска прогресса. Ряд стоит в самом верху главной
+ * и собирается из Trakt (начатые сериалы со следующей серией и недосмотренные фильмы),
+ * поэтому одинаков на всех устройствах. Без Trakt — из истории Лампы.
  * «Не смотрел» (кнопка в карточке фильма и долгое нажатие на карточку в широком ряду)
  * убирает случайный просмотр: тайм-код, историю Лампы и прогресс в Trakt.
  *
@@ -73,7 +75,15 @@
     '.cw-card.focus{box-shadow:0 0 0 .2em #fff}'
   ].join('');
 
+  var WIDE_TTL = 2 * 60 * 1000;
+  var CARD_CACHE_KEY = 'continue_watch_cards';
+  var CARD_CACHE_LIMIT = 60;
+  var CARD_CACHE_TTL = 7 * 24 * 3600 * 1000;
+  var CARD_FIELDS = ['id', 'title', 'name', 'original_title', 'original_name', 'backdrop_path', 'poster_path',
+    'vote_average', 'release_date', 'first_air_date'];
+
   var progressCache = {};
+  var wideMemory = null;
   var episodeMemory = {};
   var flow = null;
 
@@ -465,7 +475,7 @@
     return path ? Lampa.TMDB.image('t/p/' + WIDE_IMAGE_SIZE + path) : '';
   }
 
-  function wideCards() {
+  function localWideCards() {
     var order = {};
     (Lampa.Favorite.get({ type: 'history' }) || []).forEach(function (card, index) {
       if (!order.hasOwnProperty(card.id)) order[card.id] = index;
@@ -478,6 +488,118 @@
       .filter(function (card) { return card.backdrop_path || card.poster_path; })
       .sort(function (a, b) { return (order[a.id] || 0) - (order[b.id] || 0); })
       .slice(0, WIDE_LIMIT);
+  }
+
+  function readCardCache() {
+    var cache = Lampa.Storage.get(CARD_CACHE_KEY, '{}');
+    return cache && typeof cache === 'object' ? cache : {};
+  }
+
+  function saveCardCache(cache) {
+    var keys = Object.keys(cache).sort(function (a, b) { return cache[a].time - cache[b].time; });
+    keys.slice(0, Math.max(0, keys.length - CARD_CACHE_LIMIT)).forEach(function (key) { delete cache[key]; });
+    Lampa.Storage.set(CARD_CACHE_KEY, cache);
+  }
+
+  // Карточка TMDB для ряда: из кэша на неделю, иначе запросом. callback(card | null)
+  function tmdbCard(kind, id, callback) {
+    var cache = readCardCache();
+    var key = kind + '_' + id;
+    var hit = cache[key];
+    if (hit && hit.card && Date.now() - hit.time < CARD_CACHE_TTL) return callback(hit.card);
+
+    var url = Lampa.TMDB.api(kind + '/' + id + '?api_key=' + Lampa.TMDB.key() +
+      '&language=' + (Lampa.Storage.get('tmdb_lang', 'ru') || 'ru'));
+    var network = new Lampa.Reguest();
+    network.timeout(REQUEST_TIMEOUT);
+    network.silent(url, function (json) {
+      if (!json || !json.id) return callback(hit ? hit.card : null);
+      var card = { source: 'tmdb', method: kind };
+      CARD_FIELDS.forEach(function (field) {
+        if (typeof json[field] !== 'undefined') card[field] = json[field];
+      });
+      var fresh = readCardCache();
+      fresh[key] = { time: Date.now(), card: card };
+      saveCardCache(fresh);
+      callback(card);
+    }, function () {
+      callback(hit ? hit.card : null);
+    });
+  }
+
+  function traktTime(date) {
+    var time = Date.parse(date || '');
+    return isNaN(time) ? 0 : time;
+  }
+
+  // Начатые сериалы со следующей серией и недосмотренные фильмы, самые свежие первыми
+  function traktWideItems(shows, movies) {
+    var items = {};
+    function add(item) {
+      var key = item.kind + '_' + item.id;
+      if (!items[key] || items[key].time < item.time) items[key] = item;
+    }
+    (shows || []).forEach(function (row) {
+      var ids = row && row.show && row.show.ids;
+      var next = row && row.progress && row.progress.next_episode;
+      if (!ids || !ids.tmdb || !next || !next.season || !next.number) return;
+      add({ kind: 'tv', id: ids.tmdb, time: traktTime(row.progress.last_watched_at),
+        target: { season: next.season, number: next.number } });
+    });
+    (movies || []).forEach(function (row) {
+      var movie = row && row.movie;
+      var percent = Math.round(parseFloat(row && row.progress) || 0);
+      if (!movie || !movie.ids || !movie.ids.tmdb || percent <= 0 || percent >= WATCHED_PERCENT) return;
+      var duration = (parseInt(movie.runtime, 10) || 0) * 60;
+      add({ kind: 'movie', id: movie.ids.tmdb, time: traktTime(row.paused_at),
+        progress: { percent: percent, duration: duration, time: Math.round(duration * percent / 100) } });
+    });
+    return Object.keys(items).map(function (key) { return items[key]; })
+      .sort(function (a, b) { return b.time - a.time; })
+      .slice(0, WIDE_LIMIT);
+  }
+
+  // callback(cards | null): null — Trakt недоступен
+  function traktWideCards(callback) {
+    traktGet('/sync/progress/up_next_nitro?page=1&limit=' + WIDE_LIMIT, function (shows) {
+      traktGet('/sync/playback/movies?extended=full', function (movies) {
+        resolveWideCards(traktWideItems(shows, movies), callback);
+      }, function () {
+        resolveWideCards(traktWideItems(shows, []), callback);
+      });
+    }, function () {
+      callback(null);
+    });
+  }
+
+  function resolveWideCards(items, callback) {
+    var cards = [];
+    var left = items.length;
+    if (!left) return callback([]);
+    items.forEach(function (item, index) {
+      tmdbCard(item.kind, item.id, function (card) {
+        if (card) {
+          card = $.extend({}, card);
+          if (item.target) {
+            card.trakt_upnext_next_episode = item.target;
+            progressCache[card.id] = { time: Date.now(), target: item.target };
+          }
+          if (item.progress) card.continue_watch_progress = item.progress;
+          cards[index] = card;
+        }
+        if (--left === 0) callback(cards.filter(Boolean));
+      });
+    });
+  }
+
+  function wideCards(callback) {
+    if (wideMemory && Date.now() - wideMemory.time < WIDE_TTL) return callback(wideMemory.cards);
+    if (!token()) return callback(localWideCards());
+    traktWideCards(function (cards) {
+      if (!cards) return callback(localWideCards());
+      wideMemory = { time: Date.now(), cards: cards };
+      callback(cards);
+    });
   }
 
   function loadEpisode(card, target, callback) {
@@ -570,7 +692,9 @@
 
     if (!isShow(card)) {
       this.setImage(card.backdrop_path || card.poster_path);
-      return this.showTime('Фильм', movieTime(card));
+      var time = movieTime(card);
+      if (!time.percent && card.continue_watch_progress) time = card.continue_watch_progress;
+      return this.showTime('Фильм', time);
     }
     if (!token()) {
       this.resolved = true;
@@ -660,9 +784,14 @@
 
   function registerWideRow() {
     var part = function (done) {
-      var cards = wideCards();
-      if (!cards.length) return done();
-      done({
+      wideCards(function (cards) {
+        if (!cards.length) return done();
+        done(wideRow(cards));
+      });
+    };
+
+    function wideRow(cards) {
+      return {
         title: 'Продолжить просмотр',
         results: cards.map(function (card) {
           return {
@@ -675,15 +804,15 @@
           type: 'continue-wide',
           items: { mapping: 'line', align_left: true, view: 6 }
         }
-      });
-    };
+      };
+    }
     part.row_name = WIDE_ROW;
     part.row_title = 'Продолжить просмотр (широкие карточки)';
 
     Lampa.ContentRows.add({
       name: WIDE_ROW,
       title: 'Продолжить просмотр (широкие карточки)',
-      index: 1,
+      index: 0,
       screen: ['main'],
       call: function () {
         return isOn(SETTING_WIDE, true) ? part : undefined;
@@ -701,7 +830,8 @@
     return code.indexOf('title_continue') >= 0 && code.indexOf('title_watched') >= 0;
   }
 
-  // На главной широкий ряд заменяет встроенный; в категориях встроенный остаётся
+  // На главной широкий ряд заменяет встроенный и стоит первым (ряды других плагинов
+  // вставляются в зависимости от порядка загрузки); в категориях встроенный остаётся
   function hideCoreRow() {
     var original = Lampa.ContentRows.call;
     Lampa.ContentRows.call = function (screen, params, calls) {
@@ -709,6 +839,12 @@
       if (screen === 'main' && calls && calls.length && wideEnabled()) {
         for (var i = calls.length - 1; i >= 0; i--) {
           if (isCoreContinue(calls[i])) calls.splice(i, 1);
+        }
+        for (var j = 1; j < calls.length; j++) {
+          if (calls[j] && calls[j].row_name === WIDE_ROW) {
+            calls.unshift(calls.splice(j, 1)[0]);
+            break;
+          }
         }
       }
       return result;
@@ -759,6 +895,7 @@
     Lampa.Favorite.remove('history', card);
     forgetTrakt(card, show);
     delete progressCache[card.id];
+    wideMemory = null;
     notify(show ? 'Убрано из «Продолжить просмотр»' : 'Отмечено как непросмотренное');
   }
 
@@ -816,6 +953,10 @@
     patchActivityPush();
     hideCoreRow();
     registerWideRow();
+    // После просмотра ряд должен собраться заново: следующая серия и прогресс изменились
+    if (Lampa.Player && Lampa.Player.listener) {
+      Lampa.Player.listener.follow('destroy', function () { wideMemory = null; });
+    }
     Lampa.Listener.follow('full', function (event) {
       if (event.type !== 'complite') return;
       addButton(event);

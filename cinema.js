@@ -1,7 +1,7 @@
 /*
  * Cinema — оформление Лампы в стиле современного ТВ-кинотеатра.
  *
- *   1. Баннер наверху главной: большие кадры из популярных фильмов и сериалов недели
+ *   1. Баннер наверху главной (по умолчанию выключен): большие кадры из популярных фильмов и сериалов недели
  *      с логотипом, жанрами и описанием. Влево/вправо — листать, ОК — открыть.
  *   2. Логотипы вместо текстовых названий в баннере.
  *   3. Живой фон: на главной и в категориях за рядами проявляется кадр из фильма под фокусом.
@@ -347,7 +347,7 @@
       index: 0,
       screen: ['main'],
       call: function () {
-        return isOn(SETTING.hero, true) ? part : undefined;
+        return isOn(SETTING.hero, false) ? part : undefined;
       }
     });
   }
@@ -565,10 +565,10 @@
   //  Настройки и запуск
   // ─────────────────────────────────────────────────────────────
 
-  function addTrigger(name, title, description, onChange) {
+  function addTrigger(name, title, description, onChange, defaultValue) {
     Lampa.SettingsApi.addParam({
       component: 'cinema',
-      param: { name: name, type: 'trigger', 'default': true },
+      param: { name: name, type: 'trigger', 'default': defaultValue !== false },
       field: { name: title, description: description },
       onChange: onChange
     });
@@ -577,7 +577,7 @@
   function addSettings() {
     if (!Lampa.SettingsApi) return;
     Lampa.SettingsApi.addComponent({ component: 'cinema', name: 'Кинотеатр', icon: HERO_ICON });
-    addTrigger(SETTING.hero, 'Баннер на главной', 'Большие кадры популярного за неделю наверху главной');
+    addTrigger(SETTING.hero, 'Баннер на главной', 'Большие кадры популярного за неделю наверху главной', null, false);
     addTrigger(SETTING.logos, 'Логотипы в баннере', 'Логотип фильма вместо текстового названия');
     addTrigger(SETTING.ambient, 'Живой фон', 'Кадр из фильма под фокусом за рядами главной', function () {
       setAmbientActive(isOn(SETTING.ambient, true) && !!AMBIENT_SCREENS[currentScreen()]);
